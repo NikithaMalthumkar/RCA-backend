@@ -62,3 +62,52 @@ class InvestigationRepository:
         )
 
         db.commit()
+
+
+    @staticmethod
+    def update_rca_state(
+            db,
+            memory,
+            result,
+        ):
+
+            memory.hypotheses = result.get(
+                "hypotheses",
+                []
+            )
+
+            memory.evidence_requirements = result.get(
+                "evidence_requirements",
+                []
+            )
+
+            memory.logs = result.get(
+                "logs",
+                []
+            )
+
+            memory.validated_hypotheses = result.get(
+                "validated_hypotheses",
+                []
+            )
+
+            memory.root_cause = result.get(
+                "root_cause",
+                {}
+            )
+
+            memory.recommendations = result.get(
+                "recommendations",
+                []
+            )
+
+            memory.report = result.get(
+                "report",
+                ""
+            )
+
+            db.add(memory)
+            db.commit()
+            db.refresh(memory)
+
+            return memory

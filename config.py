@@ -35,22 +35,22 @@ class Settings(BaseSettings):
     # Per-agent models
     # ============================================================
 
-    # Simple extraction / structured classification
-    PARSER_MODEL: str = "openai/gpt-oss-20b:free"
+   # Simple extraction / structured classification
+    PARSER_MODEL: str = "google/gemma-4-26b-a4b:free"
 
     # Collector will eventually use Azure SDK / REST APIs.
     # No LLM model is required for the actual Azure collection.
-    COLLECTOR_MODEL: str = "google/gemma-4-26b-a4b-it:free"
+    COLLECTOR_MODEL: str = "google/gemma-4-26b-a4b:free"
 
     # Reasoning-heavy RCA tasks
     HYPOTHESIS_MODEL: str = "nvidia/nemotron-3-super-120b-a12b:free"
     VALIDATOR_MODEL: str = "nvidia/nemotron-3-super-120b-a12b:free"
-    ROOT_CAUSE_MODEL: str = "nvidia/nemotron-3-ultra-550b-a55b:free"
+    ROOT_CAUSE_MODEL: str = "nvidia/nemotron-3-super-120b-a12b:free"
 
     # Concise structured-output tasks
-    EVIDENCE_MODEL: str = "openai/gpt-oss-20b:free"
-    RECOMMENDATION_MODEL: str = "openai/gpt-oss-20b:free"
-    REPORT_MODEL: str = "openai/gpt-oss-20b:free"
+    EVIDENCE_MODEL: str = "google/gemma-4-26b-a4b:free"
+    RECOMMENDATION_MODEL: str = "google/gemma-4-26b-a4b:free"
+    REPORT_MODEL: str = "google/gemma-4-26b-a4b:free"
 
 
 settings = Settings()

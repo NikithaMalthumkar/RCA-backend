@@ -1,4 +1,6 @@
 from sqlalchemy.orm import Session
+from collections.abc import Generator
+import json
 
 from app.database.chat_repository import ChatRepository
 from app.database.session_repository import SessionRepository
@@ -7,10 +9,26 @@ from app.database.investigation_repository import InvestigationRepository
 from app.graph.workflow import graph
 
 
+NODE_MESSAGES = {
+    "parser": "Analyzing incident details...",
+    "hypothesis": "Generating root-cause hypotheses...",
+    "evidence": "Identifying required evidence...",
+    "collector": "Collecting investigation evidence...",
+    "validator": "Validating hypotheses...",
+    "root_cause": "Determining the most probable root cause...",
+    "recommendation": "Generating recommendations...",
+    "report": "Preparing RCA report...",
+}
+
+
 class ConversationService:
 
+    # ==========================================================
+    # BUILD STATE
+    # ==========================================================
+
     @staticmethod
-    def chat(
+    def build_state(
         db: Session,
         session_id: str,
         message: str,
@@ -91,6 +109,7 @@ class ConversationService:
                 if memory.status
                 else "COLLECTING_INFORMATION"
             ),
+
             "follow_up_questions": [],
             "assistant_message": "",
 
@@ -130,54 +149,32 @@ class ConversationService:
             "report": "",
         }
 
-        # --------------------------------------------------
-        # 6. Execute complete LangGraph workflow
-        # --------------------------------------------------
+        return state, memory
 
-        result = graph.invoke(state)
 
-        # --------------------------------------------------
-        # 7. Determine workflow result
-        # --------------------------------------------------
+    # ==========================================================
+    # UPDATE INVESTIGATION MEMORY
+    # ==========================================================
 
-        workflow_status = result.get(
-            "workflow_status",
-            "WAITING_FOR_USER",
-        )
-
-        follow_up_questions = result.get(
-            "follow_up_questions",
-            [],
-        )
+    @staticmethod
+    def update_memory(
+        db: Session,
+        memory,
+        result: dict,
+    ):
 
         # --------------------------------------------------
-        # 8. Determine assistant message
-        # --------------------------------------------------
-
-        if workflow_status == "COMPLETED":
-
-            assistant_message = (
-                "Root cause analysis completed."
-            )
-
-        else:
-
-            assistant_message = result.get(
-                "assistant_message",
-                "",
-            )
-
-            if not assistant_message and follow_up_questions:
-                assistant_message = follow_up_questions[-1]
-
-        # --------------------------------------------------
-        # 9. Update persistent investigation memory
+        # Update readiness status
         # --------------------------------------------------
 
         memory.status = result.get(
             "readiness_status",
             memory.status,
         )
+
+        # --------------------------------------------------
+        # Update resource information
+        # --------------------------------------------------
 
         memory.resource_type = (
             result.get(
@@ -220,8 +217,13 @@ class ConversationService:
         )
 
         # --------------------------------------------------
-        # 10. Update last follow-up question
+        # Update last follow-up question
         # --------------------------------------------------
+
+        follow_up_questions = result.get(
+            "follow_up_questions",
+            [],
+        )
 
         if follow_up_questions:
 
@@ -233,13 +235,127 @@ class ConversationService:
 
             memory.last_question = None
 
+        # --------------------------------------------------
+        # Persist memory
+        # --------------------------------------------------
+
         InvestigationRepository.update_memory(
             db,
             memory,
         )
+    @staticmethod
+    def update_session(
+        db: Session,
+        session_id: str,
+        message: str,
+        workflow_status: str,
+    ):
+        session = SessionRepository.get_session(
+            db,
+            session_id,
+        )
+
+        if session is None:
+            return
+
+        # Give the investigation a useful title
+        if session.title == "New Investigation":
+            title = message.strip().replace("\n", " ")
+
+            if len(title) > 50:
+                title = title[:50] + "..."
+
+            SessionRepository.update_title(
+                db=db,
+                session=session,
+                title=title,
+            )
+
+        SessionRepository.update_status(
+            db=db,
+            session=session,
+            status=workflow_status,
+        )
+
+
+    # ==========================================================
+    # NORMAL CHAT
+    # ==========================================================
+
+    @staticmethod
+    def chat(
+        db: Session,
+        session_id: str,
+        message: str,
+    ):
 
         # --------------------------------------------------
-        # 11. Save assistant response
+        # 1. Build state
+        # --------------------------------------------------
+
+        state, memory = ConversationService.build_state(
+            db=db,
+            session_id=session_id,
+            message=message,
+        )
+
+        # --------------------------------------------------
+        # 2. Execute complete LangGraph workflow
+        # --------------------------------------------------
+
+        result = graph.invoke(state)
+
+        # --------------------------------------------------
+        # 3. Determine workflow result
+        # --------------------------------------------------
+
+        workflow_status = result.get(
+            "workflow_status",
+            "WAITING_FOR_USER",
+        )
+
+        follow_up_questions = result.get(
+            "follow_up_questions",
+            [],
+        )
+
+        # --------------------------------------------------
+        # 4. Determine assistant message
+        # --------------------------------------------------
+
+        if workflow_status == "COMPLETED":
+
+            assistant_message = (
+                "Root cause analysis completed."
+            )
+
+        else:
+
+            assistant_message = result.get(
+                "assistant_message",
+                "",
+            )
+
+            if (
+                not assistant_message
+                and follow_up_questions
+            ):
+                assistant_message = (
+                    follow_up_questions[-1]
+                )
+
+        # --------------------------------------------------
+        # 5. Update persistent investigation memory
+        # --------------------------------------------------
+
+        ConversationService.update_memory(
+            db=db,
+            memory=memory,
+            result=result,
+        )
+
+        # --------------------------------------------------
+        # 6. Save assistant response
         # --------------------------------------------------
 
         if assistant_message:
@@ -252,7 +368,7 @@ class ConversationService:
             )
 
         # --------------------------------------------------
-        # 12. Build final API response
+        # 7. Build final API response
         # --------------------------------------------------
 
         if workflow_status == "COMPLETED":
@@ -281,4 +397,142 @@ class ConversationService:
             "status": workflow_status,
             "assistant_message": assistant_message,
             "analysis": analysis,
+        }
+
+
+    # ==========================================================
+    # STREAMING CHAT
+    # ==========================================================
+
+    @staticmethod
+    def stream_chat(
+        db: Session,
+        session_id: str,
+        message: str,
+    ) -> Generator:
+
+        # --------------------------------------------------
+        # 1. Build state
+        # --------------------------------------------------
+
+        state, memory = ConversationService.build_state(
+            db=db,
+            session_id=session_id,
+            message=message,
+        )
+
+        # --------------------------------------------------
+        # 2. Stream LangGraph execution
+        # --------------------------------------------------
+
+        final_state = {}
+
+        for event in graph.stream(
+            state,
+            stream_mode="updates",
+        ):
+
+            # Each event contains the node that just ran
+            node_name = next(iter(event))
+
+            # Get node-specific user-facing message
+            node_message = NODE_MESSAGES.get(
+                node_name,
+                f"{node_name} completed.",
+            )
+
+            # Keep track of the latest state
+            node_state = event.get(
+                node_name,
+                {},
+            )
+
+            if isinstance(node_state, dict):
+                final_state.update(node_state)
+
+            # Send progress event
+            yield {
+                "node": node_name,
+                "status": "completed",
+                "message": node_message,
+            }
+
+        # --------------------------------------------------
+        # 3. Persist final investigation state
+        # --------------------------------------------------
+
+        ConversationService.update_memory(
+            db=db,
+            memory=memory,
+            result=final_state,
+        )
+
+        # --------------------------------------------------
+        # 4. Save final assistant response
+        # --------------------------------------------------
+
+        workflow_status = final_state.get(
+            "workflow_status",
+            "COMPLETED",
+        )
+
+        if workflow_status == "COMPLETED":
+
+            assistant_message = (
+                "Root cause analysis completed."
+            )
+
+        else:
+
+            assistant_message = final_state.get(
+                "assistant_message",
+                "",
+            )
+
+            follow_up_questions = final_state.get(
+                "follow_up_questions",
+                [],
+            )
+
+            if (
+                not assistant_message
+                and follow_up_questions
+            ):
+                assistant_message = (
+                    follow_up_questions[-1]
+                )
+
+        if assistant_message:
+
+            ChatRepository.save_message(
+                db=db,
+                session_id=session_id,
+                role="assistant",
+                message=assistant_message,
+            )
+
+        # --------------------------------------------------
+        # 5. Send final result
+        # --------------------------------------------------
+
+        yield {
+            "node": "complete",
+            "status": "completed",
+            "message": assistant_message,
+            "analysis": {
+                "root_cause": final_state.get(
+                    "root_cause",
+                    {},
+                ),
+                "recommendations": final_state.get(
+                    "recommendations",
+                    [],
+                ),
+                "report": final_state.get(
+                    "report",
+                    "",
+                ),
+            }
+            if workflow_status == "COMPLETED"
+            else None,
         }
